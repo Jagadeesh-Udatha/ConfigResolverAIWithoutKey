@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Config Resolver AI — MTAP Safetrax</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%232563EB'/><text x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-size='14' font-weight='bold' font-family='system-ui'>CR</text></svg>">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;background:#0a0e17;color:#e2e8f0;overflow:hidden;height:100vh}
+::-webkit-scrollbar{width:5px}
+::-webkit-scrollbar-thumb{background:rgba(99,179,237,0.15);border-radius:3px}
+@keyframes pulse{0%,80%,100%{opacity:.2;transform:scale(.8)}40%{opacity:1;transform:scale(1.1)}}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.fade-in{animation:fadeIn 0.3s ease}
+input:focus,textarea:focus{outline:none;border-color:rgba(59,130,246,0.5)!important}
+button{cursor:pointer;transition:all 0.15s}
+button:hover{opacity:0.88}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const{useState,useRef,useEffect,useCallback}=React;
+
+// ─── BUILT-IN AI RESPONSES (No API key needed) ─────────────
+const RESPONSES=[
+{keywords:["sms not","sms not sent","not sending sms","sms not going","sms failed","sms issue"],
+answer:`**Diagnosing: SMS not being sent for a site**
+
+Check these configs in order of likelihood:
+
+**1. Is SMS enabled?** (MongoDB siteConfig)
+→ \`employeeTripSms\` must be \`true\` (default: true)
+→ For custom trips: \`employeeCustomTripSms\` must be \`true\`
+
+**2. Is the correct SMS provider set?** (MongoDB siteConfig)
+→ \`smsprovider\` — valid values: \`solutionsinfini\`, \`kaleyra\`, \`smshorizon\`, \`unicel247\`, \`oneway\`
+→ Default: \`solutionsinfini\`
+
+**3. Are SMS provider credentials correct?** (services.properties on deploy server)
+→ For Kaleyra: check \`solutionsinfiniUrl\`, \`solutionsinfiniKey\`, \`SID\`
+→ For SmartPing: check \`smartpingUrl\`, \`smartpingUser\`, \`smartpingPass\`
+
+**4. Is the timing window correct?** (MongoDB siteConfig)
+→ Login trips: \`numberOfMinutesBeforeSmsSentForPickup\` (default: 180 min)
+→ Logout trips: \`numberOfMinutesBeforeSmsSentForDrop\` (default: 60 in DB, ⚠️ 30 in code)
+→ Custom trips: \`numberOfMinutesBeforeSmsSentForCustom\` (default: 180 in DB, ⚠️ 30 in code)
+
+**5. Is the trip deployed?** (MongoDB trips collection)
+→ Trip state should be \`deployed\`
+→ If not deployed, check \`sendLogoutSmsForUndeployed\` (default: true)
+
+**6. Does the site have offices?** (MongoDB stoppages collection)
+→ Stoppages with \`office: true\` must exist for the site
+→ Error in logs: "Offices not found for the site"`},
+
+{keywords:["driver","driver sms","driver not receiving","driver not getting"],
+answer:`**Diagnosing: Driver not receiving SMS**
+
+Check these configs:
+
+**1. Driver SMS enabled?** (MongoDB siteConfig)
+→ \`driverTripSms\` must be \`true\` (default: **false** — this is likely the issue!)
+→ For custom trips: \`driverCustomTripSms\` must be \`true\` (default: false)
+
+**2. Driver mobile in SMS content?** (MongoDB siteConfig)
+→ \`employeeMobileInDriverSms\` — include employee mobile in driver SMS (default: false)
+→ \`femaleMobileInDriverSms\` — include female employee mobile (default: false)
+
+**Most likely fix:** Set \`driverTripSms\` to \`true\` in the serviceConfig for this site in MongoDB.`},
+
+{keywords:["tracking","tracking link","track link","tracking url","link missing"],
+answer:`**Diagnosing: Tracking link not appearing in SMS**
+
+Check these configs:
+
+**1. Is tracking link enabled?** (MongoDB siteConfig)
+→ \`sendTrackingLink\` must be \`true\` (default: **false** — likely off!)
+
+**2. Is the tracking URL configured?** (MongoDB siteConfig)
+→ \`trackingLinkUrl\` must be set (e.g., \`https://dev112.safetrax.in/tracking.html?\`)
+→ Default: empty string — won't work without this!
+
+**3. URL shortener working?** (Code defaults)
+→ \`polrApiUrl\` — default: \`https://t.safetrax.in/api/v2/action/shorten\`
+→ \`polrApiKey\` — default: \`4346bc059f759bad8f271a2a579756\`
+
+**Fix:** Set \`sendTrackingLink\` to \`true\` and set \`trackingLinkUrl\` to the correct instance URL.`},
+
+{keywords:["mongodb","mongo","connection","connection fail","timeout","cannot connect","db connection"],
+answer:`**Diagnosing: MongoDB connection failure**
+
+**1. MongoDB IP** (services.properties on deploy server)
+→ \`mongoIP\` — default: \`10.10.100.134\`
+→ Verify IP matches actual MongoDB server
+
+**2. Port** (Hardcoded in DatabaseManager.java)
+→ Port: \`27017\` — hardcoded, cannot change via config
+
+**3. Connection pool settings** (DatabaseManager.java)
+→ Main: \`connectionsPerHost=20\`, \`socketTimeout=30s\`, \`connectTimeout=10s\`, \`maxWaitTime=2min\`
+→ SMS threads: \`connectionsPerHost=5\`, \`socketTimeout=15s\`, \`connectTimeout=5s\`
+
+**4. Thread overload**
+→ Every 15th SMS thread sleeps 7 seconds to avoid rate limiting
+→ Each SMS thread creates a new MongoClient — check if DB hit max connections
+
+**Fix:** Verify \`mongoIP\` in services.properties on deploy server. File must be in same directory as JAR.`},
+
+{keywords:["email","email not","mail not","email fail","not sending email"],
+answer:`**Diagnosing: Email not being sent**
+
+**1. Is email enabled?** (MongoDB siteConfig)
+→ \`employeeTripEmail\` must be \`true\` (default: **false**)
+→ Custom trips: \`employeeCustomTripEmail\` (default: false)
+→ Admin: \`adminTripEmail\` (default: false)
+
+**2. SMTP Configuration** (Hardcoded in Email.java)
+→ Server: \`mail.safetrax.in\`, Port: \`587\`
+→ Protocol: SMTP + STARTTLS (TLSv1.2)
+→ From: \`noreply@safetrax.in\`
+
+**3. Extra content** (services.properties)
+→ \`extraContentForEmail\` — additional content appended to emails
+
+**Fix:** Set \`employeeTripEmail\` to \`true\` in serviceConfig. It's false by default.`},
+
+{keywords:["escort","escort sms","escort not","escort pin"],
+answer:`**Diagnosing: Escort SMS not working**
+
+**1. Escort SMS enabled?** (MongoDB siteConfig)
+→ \`escortTripSms\` must be \`true\` (default: **false** — likely the issue!)
+
+**2. Trip has escort?** (MongoDB trips collection)
+→ \`trip.escort\` must exist with \`mobile\` and \`id\`
+
+**3. Escort PIN config** (MongoDB siteConfig)
+→ \`escortDynamicPinEnable\` — dynamic PINs
+→ \`escortDualPinEnable\` — dual PINs: \`primaryPin\` + \`secondaryPin\`
+
+**4. DLT Content IDs:**
+→ Login escort: \`1107173556013436853\`
+→ Logout escort: \`1107173556023197612\`
+→ Removed escort login: \`1107173556034750564\`
+→ Removed escort logout: \`1107173556038773724\`
+
+**Fix:** Set \`escortTripSms\` to \`true\`. Ensure trip has escort with valid mobile.`},
+
+{keywords:["cron","cron run","no sms generated","cron but no","service not starting","jar"],
+answer:`**Diagnosing: Cron runs but no SMS generated**
+
+**1. services.properties location** (Deploy server)
+→ Must be in **same directory as JAR file**
+→ If not found: "Properties file not found" in logs
+
+**2. MongoDB connection** (services.properties)
+→ \`mongoIP\` correct? Default: \`10.10.100.134\`
+→ \`dbname\` correct? Default: \`safetraxV2Sites\`
+
+**3. Site config exists?** (MongoDB)
+→ Document must exist in \`private.siteConfig\` for the site
+→ \`serviceConfig\` sub-document must be present
+
+**4. Offices exist?** (MongoDB stoppages)
+→ Stoppages with \`office: true\` must exist
+→ Without offices: "Offices not found for the site"
+
+**5. Trip eligibility**
+→ Login: eligible immediately (no time check)
+→ Logout: must be within time window
+→ Trip state: \`deployed\` (or \`sendLogoutSmsForUndeployed\` = true)
+
+**Most common fix:** Ensure services.properties is in the JAR directory and mongoIP is correct.`},
+
+{keywords:["wrong sms","sms content","missing field","wrong content","fields missing"],
+answer:`**Diagnosing: Wrong SMS content or missing fields**
+
+SMS content flags in MongoDB siteConfig:
+
+**Route & Office:**
+→ \`routeNumberInLoginSms\` / \`routeNumberInLogoutSms\` (default: true)
+→ \`officeNameInSms\` (default: true)
+
+**Vehicle:**
+→ \`vehicleInfoInSms\` (default: true)
+→ \`vehicleTypeInfoInSms\` (default: true)
+
+**Vendor:**
+→ \`vendorNameInLoginSms\` / \`vendorNameInLogoutSms\` (default: true)
+
+**Driver:**
+→ \`driverNameInSms\` (default: **false**)
+→ \`driverMobileInLogin\` / \`driverMobileInLogout\` (default: false)
+→ \`driverMobileToFemales\` (default: true — only for female employees)
+
+**Custom trip SMS variables:**
+→ \`customTripSmsVariable1\` / \`customTripSmsVariable2\` — arrays defining which fields appear
+→ Valid: \`pickupTime\`, \`vehicleRegistrationNumber\`, \`vehicleCode\`, \`routeNumber\`, \`driverMobile\`, \`employeePin\`, \`trackingURL\`
+
+**Note:** Max variable length (TRAI): 30 characters — values get truncated.`},
+
+{keywords:["pin","pin not","pin missing","boarding pin"],
+answer:`**Diagnosing: PIN not showing in SMS**
+
+**1. PIN enabled?** (MongoDB siteConfig)
+→ \`pin\` must be \`true\` (default: **false**)
+
+**2. Trip PIN confirmation?** (MongoDB siteConfig)
+→ \`useTripPinForTripConfirmation\` (default: true)
+
+**3. Dual PINs for custom trips?** (MongoDB site config)
+→ \`dualPinsForCustomTrip\` — shows both \`employeePin\` and \`secondaryPin\`
+→ Format: "PIN1,PIN2" (dual) vs "PIN-1234" (single)
+
+**Fix:** Set \`pin\` to \`true\` in serviceConfig.`},
+
+{keywords:["for whom","who receives","who gets","sms sent to","recipients","whom"],
+answer:`**SMS Recipients in Trip SMS Sender:**
+
+**1. Employees** (default: ON)
+→ \`employeeTripSms\` = true (regular trips)
+→ \`employeeCustomTripSms\` = true (custom trips)
+
+**2. Drivers** (default: OFF)
+→ \`driverTripSms\` = false — must enable explicitly
+→ \`driverCustomTripSms\` = false
+
+**3. Escorts** (default: OFF)
+→ \`escortTripSms\` = false — must enable explicitly
+→ Only if trip has escort assigned
+
+**4. Admins** (default: OFF)
+→ \`adminTripEmail\` = false — email only, no SMS
+
+**Summary:** By default only **employees** receive SMS. Drivers, escorts, and admins must be explicitly enabled in MongoDB siteConfig.`},
+
+{keywords:["provider","sms provider","kaleyra","smartping","smshorizon","which provider"],
+answer:`**SMS Provider Configuration**
+
+**Active provider** (MongoDB siteConfig):
+→ \`smsprovider\` — values: \`solutionsinfini\`, \`kaleyra\`, \`smshorizon\`, \`unicel247\`, \`oneway\`
+→ Default: \`solutionsinfini\`
+→ SmartPing: set \`isSmartPingEnabledForSms\` = true (overrides smsprovider)
+
+**Credentials** (services.properties on deploy server):
+
+| Provider | URL | Auth |
+|----------|-----|------|
+| Kaleyra | \`solutionsinfiniUrl\` | \`solutionsinfiniKey\`, \`SID\` |
+| SMS Horizon | \`smshorizonUrl\` | \`smshorizonUser\`, \`smshorizonKey\` |
+| SmartPing | \`smartpingUrl\` | \`smartpingUser\`, \`smartpingPass\` |
+| Unicel | \`unicelUrl\` | \`unicelUser\`, \`unicelPass\` |
+| OneWay | \`onewayUrl\` | \`onewayUser\`, \`onewayPass\` |
+
+**DLT** (required for Indian SMS):
+→ \`dltPrincipalEntityId\`: \`110100001991\`
+→ \`dltContentId\`: varies per trip type`},
+
+{keywords:["default","defaults","mismatch","gotcha","bug","difference","code default"],
+answer:`**⚠️ Known Code vs DB Default Mismatches**
+
+| Config | DB Default | Code Default | Risk |
+|--------|-----------|-------------|------|
+| \`numberOfMinutesBeforeSmsSentForDrop\` | 60 | **30** | Logout SMS timing off |
+| \`numberOfMinutesBeforeSmsSentForCustom\` | 180 | **30** | Custom trip SMS timing way off |
+| \`missCallNumberReaching\` | (empty) | **"missCallNumberReaching"** | Bug — literal string as default |
+
+**Why it matters:** If field is missing from MongoDB, code fills its own default via \`setDefaultIfFiledsMissing()\` which may differ from intended DB value.
+
+**Where to check:**
+→ DB: MongoDB \`private.siteConfig\` → \`serviceConfig\`
+→ Code: \`TripSms.java\` → \`setDefaultIfFiledsMissing()\`
+→ Properties: \`services.properties\` on deploy server`}
+];
+
+const DEFAULT_RESPONSE=`I can help diagnose config issues for the **Trip SMS Sender** service. Try asking about:
+
+→ "SMS not being sent for a site"
+→ "Driver not receiving trip SMS"
+→ "Tracking link missing in SMS"
+→ "MongoDB connection timeout"
+→ "Email not being delivered"
+→ "Escort SMS not working"
+→ "Cron runs but no SMS generated"
+→ "PIN not showing in SMS"
+→ "For whom is the SMS sent"
+→ "Which SMS provider is used"
+→ "Code vs DB default mismatches"
+
+More services (Routing, Roster, IVR, Tracking) coming soon!`;
+
+function getResponse(query){
+  const q=query.toLowerCase();
+  let best=null,bestScore=0;
+  for(const r of RESPONSES){
+    let score=0;
+    for(const kw of r.keywords){if(q.includes(kw))score+=kw.split(" ").length*3}
+    const words=q.split(/\s+/);
+    for(const w of words){for(const kw of r.keywords){if(kw.includes(w)&&w.length>3)score+=1}}
+    if(score>bestScore){bestScore=score;best=r}
+  }
+  return bestScore>1?best.answer:DEFAULT_RESPONSE;
+}
+
+// ─── CONFIG SCANNER ─────────────────────────────────────────
+function parseConfigs(code){
+  const configs=[];let m;
+  const p1=/prop\.getProperty\(\s*"([^"]+)"\s*,\s*"([^"]*)"\s*\)/g;
+  while((m=p1.exec(code))!==null)configs.push({key:m[1],def:m[2],src:"services.properties",type:"String"});
+  const p2=/serviceConfigObject\.getBoolean\(\s*"([^"]+)"\s*,\s*(true|false)\s*\)/g;
+  while((m=p2.exec(code))!==null)configs.push({key:m[1],def:m[2],src:"MongoDB siteConfig",type:"Boolean"});
+  const p3=/serviceConfigObject\.getString\(\s*"([^"]+)"\s*\)/g;
+  while((m=p3.exec(code))!==null)configs.push({key:m[1],def:"(from DB)",src:"MongoDB siteConfig",type:"String"});
+  const p4=/serviceConfigObject\.getInt\(\s*"([^"]+)"\s*\)/g;
+  while((m=p4.exec(code))!==null)configs.push({key:m[1],def:"(from DB)",src:"MongoDB siteConfig",type:"Integer"});
+  const p5=/if\s*\(\s*!serviceConfigObject\.containsField\(\s*"([^"]+)"\s*\)\s*\)\s*\n?\s*serviceConfigObject\.append\(\s*"[^"]+"\s*,\s*(.+?)\s*\)/g;
+  while((m=p5.exec(code))!==null){
+    let v=m[2].trim().replace(/\)$/,"").replace(/^"|"$/g,"");
+    const ex=configs.find(c=>c.key===m[1]);
+    if(ex)ex.codeDef=v;
+    else configs.push({key:m[1],def:v,src:"Code default",type:v==="true"||v==="false"?"Boolean":"String"});
+  }
+  const p6=/^([a-zA-Z][a-zA-Z0-9_.]+)\s*=\s*(.+)$/gm;
+  while((m=p6.exec(code))!==null)if(!m[1].startsWith("#"))configs.push({key:m[1],def:m[2].trim(),src:"services.properties",type:"String"});
+  return configs;
+}
+
+const SAMPLES={
+java:`// Config.java — Trip SMS Sender
+mongoIP = prop.getProperty("mongoIP", "10.10.100.134");
+dbName = prop.getProperty("dbname", "safetraxV2Sites");
+tripsCollection = prop.getProperty("trips", "trips");
+smsCollection = prop.getProperty("sms", "sms");
+companyNameVisible = prop.getProperty("companyNameVisible","SAFTRX");
+solutionsinfiniUrl = prop.getProperty("solutionsinfiniUrl","https://api.in.kaleyra.io/v1/");
+smartpingUrl = prop.getProperty("smartpingUrl","https://api.smartping.ai/fe/api/v1/send");
+dltPrincipalEntityId = prop.getProperty("dltPrincipalEntityId","110100001991");`,
+defaults:`// TripSms.java — setDefaultIfFiledsMissing()
+if(!serviceConfigObject.containsField("smsprovider"))
+    serviceConfigObject.append("smsprovider", "solutionsinfini");
+if(!serviceConfigObject.containsField("numberOfMinutesBeforeSmsSentForPickup"))
+    serviceConfigObject.append("numberOfMinutesBeforeSmsSentForPickup", 180);
+if(!serviceConfigObject.containsField("numberOfMinutesBeforeSmsSentForDrop"))
+    serviceConfigObject.append("numberOfMinutesBeforeSmsSentForDrop", 30);
+if(!serviceConfigObject.containsField("employeeTripSms"))
+    serviceConfigObject.append("employeeTripSms", true);
+if(!serviceConfigObject.containsField("sendTrackingLink"))
+    serviceConfigObject.append("sendTrackingLink", false);
+if(!serviceConfigObject.containsField("pin"))
+    serviceConfigObject.append("pin", false);
+if(!serviceConfigObject.containsField("driverNameInSms"))
+    serviceConfigObject.append("driverNameInSms", false);`,
+props:`# services.properties (from deploy server)
+mongoIP=10.10.100.134
+dbname=safetraxV2Sites
+trips=trips
+sms=sms
+companyNameVisible=SAFTRX
+smshorizonUrl=http://smshorizon.co.in/api/sendsms.php
+solutionsinfiniUrl=https://api.in.kaleyra.io/v1/
+dltPrincipalEntityId=110100001991`
+};
+
+const SERVICES=[
+  {id:"trip-sms",name:"Trip SMS Sender",desc:"SMS & email notifications",icon:"📨",loaded:true,configs:82},
+  {id:"routing",name:"Routing Engine",desc:"Route optimization",icon:"🗺️"},
+  {id:"roster",name:"Roster Service",desc:"Employee scheduling",icon:"📋"},
+  {id:"ivr",name:"IVR Confirmation",desc:"Call confirmations",icon:"📞"},
+  {id:"tracking",name:"Live Tracking",desc:"Vehicle GPS",icon:"📍"},
+  {id:"compliance",name:"Compliance",desc:"Doc verification",icon:"📄"},
+];
+
+const QUICK=["SMS not being sent for a site","Driver not receiving trip SMS","Tracking link missing in SMS","MongoDB connection timeout","Email not being delivered","Escort SMS not working","Cron runs but no SMS generated","For whom is the SMS sent"];
+
+// ─── FORMAT HELPER ──────────────────────────────────────────
+function Fmt({text}){
+  if(!text)return null;
+  return React.createElement("span",null,
+    text.split(/(`[^`]+`)/).map((part,i)=>{
+      if(part.startsWith("`")&&part.endsWith("`"))
+        return React.createElement("code",{key:i,style:{padding:"1px 6px",borderRadius:"4px",background:"rgba(59,130,246,0.12)",color:"#93c5fd",fontSize:"12px",fontFamily:"'Consolas',monospace",border:"1px solid rgba(59,130,246,0.15)"}},part.slice(1,-1));
+      return part.split(/(\*\*[^*]+\*\*)/).map((bp,j)=>{
+        if(bp.startsWith("**")&&bp.endsWith("**"))
+          return React.createElement("strong",{key:`${i}-${j}`,style:{color:"#e2e8f0"}},bp.slice(2,-2));
+        return React.createElement("span",{key:`${i}-${j}`},bp);
+      });
+    })
+  );
+}
+
+// ─── MAIN APP ───────────────────────────────────────────────
+function App(){
+  const[tab,setTab]=useState("chat");
+  const[activeSvc,setActiveSvc]=useState("trip-sms");
+  const[msgs,setMsgs]=useState([]);
+  const[input,setInput]=useState("");
+  const[loading,setLoading]=useState(false);
+  const[scanCode,setScanCode]=useState(SAMPLES.java);
+  const[scanTab,setScanTab]=useState("java");
+  const[scanRes,setScanRes]=useState(null);
+  const[sidebar,setSidebar]=useState(true);
+  const endRef=useRef(null);
+  const inputRef=useRef(null);
+
+  useEffect(()=>{endRef.current?.scrollIntoView({behavior:"smooth"})},[msgs,loading]);
+
+  const send=useCallback((text)=>{
+    const q=text||input.trim();
+    if(!q||loading)return;
+    setInput("");
+    setMsgs(p=>[...p,{role:"user",content:q}]);
+    setLoading(true);
+    // Simulate AI thinking delay
+    setTimeout(()=>{
+      const answer=getResponse(q);
+      setMsgs(p=>[...p,{role:"assistant",content:answer}]);
+      setLoading(false);
+      setTimeout(()=>inputRef.current?.focus(),100);
+    },800+Math.random()*700);
+  },[input,loading]);
+
+  const E=React.createElement;
+
+  return E("div",{style:{height:"100vh",display:"flex",flexDirection:"column",overflow:"hidden"}},
+    // Header
+    E("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 20px",borderBottom:"1px solid rgba(99,179,237,0.1)",background:"#0d1220",flexShrink:0}},
+      E("div",{style:{display:"flex",alignItems:"center",gap:"12px"}},
+        E("div",{style:{width:"36px",height:"36px",borderRadius:"8px",background:"linear-gradient(135deg,#2563eb,#06b6d4)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:"14px",fontWeight:"700",color:"#fff",boxShadow:"0 0 16px rgba(59,130,246,0.3)"}},"CR"),
+        E("div",null,
+          E("div",{style:{fontSize:"15px",fontWeight:"600",color:"#f1f5f9"}},"Config Resolver AI"),
+          E("div",{style:{fontSize:"11px",color:"#64748b"}},"MTAP Safetrax — DevOps Assistant")
+        )
+      ),
+      E("div",{style:{display:"flex",gap:"6px",alignItems:"center"}},
+        ["chat","scanner","services"].map(t=>
+          E("button",{key:t,onClick:()=>setTab(t),style:{padding:"6px 14px",borderRadius:"8px",border:tab===t?"1px solid rgba(59,130,246,0.4)":"1px solid rgba(99,179,237,0.1)",background:tab===t?"rgba(59,130,246,0.12)":"transparent",color:tab===t?"#93c5fd":"#94a3b8",fontSize:"12px",fontWeight:"500",fontFamily:"inherit"}},t.charAt(0).toUpperCase()+t.slice(1))
+        ),
+        E("button",{onClick:()=>setSidebar(!sidebar),style:{padding:"6px 10px",borderRadius:"8px",border:"1px solid rgba(99,179,237,0.1)",background:"transparent",color:"#94a3b8",fontSize:"11px",fontFamily:"inherit"}},sidebar?"◀":"▶")
+      )
+    ),
+
+    E("div",{style:{flex:1,display:"flex",overflow:"hidden"}},
+      // Sidebar
+      sidebar&&E("div",{style:{width:"220px",borderRight:"1px solid rgba(99,179,237,0.08)",background:"#0b1020",display:"flex",flexDirection:"column",flexShrink:0}},
+        E("div",{style:{padding:"12px 14px 8px",fontSize:"10px",fontWeight:"700",color:"#475569",letterSpacing:"1.2px",textTransform:"uppercase"}},"Services"),
+        E("div",{style:{flex:1,overflowY:"auto",padding:"0 8px"}},
+          SERVICES.map(svc=>E("div",{key:svc.id,onClick:()=>svc.loaded&&setActiveSvc(svc.id),style:{padding:"9px 10px",borderRadius:"8px",cursor:svc.loaded?"pointer":"default",marginBottom:"2px",background:activeSvc===svc.id?"rgba(59,130,246,0.1)":"transparent",border:activeSvc===svc.id?"1px solid rgba(59,130,246,0.2)":"1px solid transparent",opacity:svc.loaded?1:0.4}},
+            E("div",{style:{fontSize:"12px",fontWeight:activeSvc===svc.id?"600":"400",color:activeSvc===svc.id?"#93c5fd":"#94a3b8"}},svc.icon+" "+svc.name),
+            E("div",{style:{fontSize:"10px",color:"#4b5563",marginTop:"1px"}},svc.desc+(svc.loaded?"":" · Coming soon")),
+            svc.loaded&&E("div",{style:{fontSize:"10px",color:"#34d399",marginTop:"2px"}},svc.configs+" configs indexed")
+          ))
+        ),
+        E("div",{style:{padding:"10px 14px",borderTop:"1px solid rgba(99,179,237,0.06)",fontSize:"11px",color:"#374151"}},"MTAP Technologies © 2026")
+      ),
+
+      // Main
+      E("div",{style:{flex:1,display:"flex",flexDirection:"column",overflow:"hidden"}},
+
+        // Chat
+        tab==="chat"&&E("div",{style:{flex:1,display:"flex",flexDirection:"column",overflow:"hidden"}},
+          E("div",{style:{flex:1,overflowY:"auto",padding:"20px",display:"flex",flexDirection:"column",gap:"12px"}},
+            msgs.length===0?
+              E("div",{style:{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",flex:1,textAlign:"center",padding:"20px"}},
+                E("div",{style:{width:"60px",height:"60px",borderRadius:"16px",background:"linear-gradient(135deg,#1e3a5f,#1e293b)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:"26px",marginBottom:"16px",border:"1px solid rgba(59,130,246,0.2)",boxShadow:"0 0 30px rgba(59,130,246,0.1)"}},"🔧"),
+                E("div",{style:{fontSize:"20px",fontWeight:"600",color:"#e2e8f0",marginBottom:"8px"}},"Config Issue Resolver"),
+                E("div",{style:{fontSize:"13px",color:"#64748b",maxWidth:"440px",lineHeight:"1.6",marginBottom:"20px"}},"Describe a service issue and I'll diagnose the config root cause — exact field names, where they live, and what to change."),
+                E("div",{style:{display:"flex",flexWrap:"wrap",gap:"6px",justifyContent:"center",maxWidth:"520px"}},
+                  QUICK.map(q=>E("button",{key:q,onClick:()=>send(q),style:{padding:"6px 12px",borderRadius:"8px",border:"1px solid rgba(99,179,237,0.12)",background:"rgba(30,41,59,0.5)",color:"#94a3b8",fontSize:"12px",fontFamily:"inherit"}},q))
+                )
+              )
+            :
+              msgs.map((m,i)=>E("div",{key:i,className:"fade-in",style:m.role==="user"?{alignSelf:"flex-end",maxWidth:"70%",padding:"10px 16px",borderRadius:"14px 14px 4px 14px",background:"linear-gradient(135deg,#2563eb,#3b82f6)",color:"#fff",fontSize:"13px",boxShadow:"0 2px 10px rgba(37,99,235,0.25)"}:{alignSelf:"flex-start",maxWidth:"80%",padding:"14px 18px",borderRadius:"14px 14px 14px 4px",background:"linear-gradient(135deg,#151d2e,#1a2332)",border:"1px solid rgba(99,179,237,0.08)",fontSize:"13px"}},
+                E("div",{style:{fontSize:"10px",fontWeight:"700",letterSpacing:"0.6px",marginBottom:"5px",textTransform:"uppercase",color:m.role==="user"?"rgba(255,255,255,0.5)":"#3b82f6"}},m.role==="user"?"You":"Config Resolver AI"),
+                E("div",{style:{whiteSpace:"pre-wrap",lineHeight:"1.65"}},E(Fmt,{text:m.content}))
+              )),
+            loading&&E("div",{className:"fade-in",style:{alignSelf:"flex-start",padding:"14px 18px",borderRadius:"14px 14px 14px 4px",background:"#151d2e",border:"1px solid rgba(99,179,237,0.08)"}},
+              E("div",{style:{fontSize:"10px",fontWeight:"700",color:"#3b82f6",marginBottom:"6px",textTransform:"uppercase",letterSpacing:"0.6px"}},"Config Resolver AI"),
+              E("div",{style:{display:"flex",gap:"5px"}},[0,1,2].map(i=>E("div",{key:i,style:{width:"7px",height:"7px",borderRadius:"50%",background:"#3b82f6",animation:`pulse 1.2s ease-in-out ${i*0.2}s infinite`}})))
+            ),
+            E("div",{ref:endRef})
+          ),
+          E("div",{style:{padding:"12px 20px",borderTop:"1px solid rgba(99,179,237,0.08)",background:"#0d1220",flexShrink:0}},
+            E("div",{style:{display:"flex",gap:"8px"}},
+              E("input",{ref:inputRef,value:input,onChange:e=>setInput(e.target.value),onKeyDown:e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}},placeholder:"Describe the config issue...",style:{flex:1,padding:"11px 16px",borderRadius:"10px",border:"1px solid rgba(99,179,237,0.12)",background:"#111827",color:"#e2e8f0",fontSize:"13px",fontFamily:"inherit"}}),
+              E("button",{onClick:()=>send(),disabled:loading||!input.trim(),style:{padding:"11px 20px",borderRadius:"10px",border:"none",background:loading||!input.trim()?"rgba(59,130,246,0.1)":"linear-gradient(135deg,#2563eb,#3b82f6)",color:loading||!input.trim()?"#4b5563":"#fff",fontSize:"13px",fontWeight:"600",fontFamily:"inherit",boxShadow:loading||!input.trim()?"none":"0 2px 10px rgba(37,99,235,0.3)"}},loading?"...":"Diagnose")
+            )
+          )
+        ),
+
+        // Scanner
+        tab==="scanner"&&E("div",{style:{flex:1,display:"flex",flexDirection:"column",overflow:"hidden"}},
+          E("div",{style:{padding:"16px 20px 8px"}},
+            E("div",{style:{fontSize:"16px",fontWeight:"600",color:"#f1f5f9",marginBottom:"4px"}},"Config Scanner"),
+            E("div",{style:{fontSize:"13px",color:"#94a3b8"}},"Paste Java source or properties files — scanner extracts all config fields automatically.")
+          ),
+          E("div",{style:{display:"flex",gap:"6px",padding:"8px 20px"}},
+            [{id:"java",l:"Java source"},{id:"defaults",l:"Code defaults"},{id:"props",l:"Properties file"}].map(t=>
+              E("button",{key:t.id,onClick:()=>{setScanTab(t.id);setScanRes(null);setScanCode(SAMPLES[t.id])},style:{padding:"5px 12px",borderRadius:"8px",border:scanTab===t.id?"1px solid rgba(59,130,246,0.3)":"1px solid rgba(99,179,237,0.1)",background:scanTab===t.id?"rgba(59,130,246,0.12)":"transparent",color:scanTab===t.id?"#93c5fd":"#94a3b8",fontSize:"11px",fontFamily:"inherit"}},t.l)
+            )
+          ),
+          E("div",{style:{padding:"0 20px",flex:1,display:"flex",flexDirection:"column",gap:"10px",overflow:"auto"}},
+            E("textarea",{value:scanCode,onChange:e=>setScanCode(e.target.value),spellCheck:false,placeholder:"Paste code here...",style:{width:"100%",minHeight:"140px",padding:"12px",borderRadius:"10px",border:"1px solid rgba(99,179,237,0.1)",background:"#111827",color:"#e2e8f0",fontSize:"12px",fontFamily:"'Consolas','Courier New',monospace",resize:"vertical",lineHeight:"1.6"}}),
+            E("button",{onClick:()=>setScanRes(parseConfigs(scanCode)),style:{padding:"10px 20px",borderRadius:"10px",border:"none",background:"linear-gradient(135deg,#2563eb,#3b82f6)",color:"#fff",fontSize:"13px",fontWeight:"600",fontFamily:"inherit",alignSelf:"flex-start",boxShadow:"0 2px 10px rgba(37,99,235,0.3)"}},"Scan for Configs"),
+            scanRes&&E("div",{style:{padding:"14px",borderRadius:"10px",border:"1px solid rgba(99,179,237,0.1)",background:"#111827"}},
+              E("div",{style:{fontSize:"13px",fontWeight:"600",color:"#34d399",marginBottom:"10px"}},"Found "+scanRes.length+" config fields"),
+              E("div",{style:{display:"flex",flexDirection:"column",gap:"1px"}},
+                E("div",{style:{display:"flex",gap:"8px",padding:"6px 8px",fontSize:"10px",fontWeight:"600",color:"#475569",textTransform:"uppercase",letterSpacing:"0.5px"}},
+                  E("span",{style:{flex:2}},"Config key"),E("span",{style:{flex:2}},"Default"),E("span",{style:{flex:1}},"Type"),E("span",{style:{flex:2}},"Source")
+                ),
+                scanRes.map((r,i)=>E("div",{key:i,style:{display:"flex",gap:"8px",padding:"6px 8px",borderRadius:"4px",background:i%2===0?"rgba(30,41,59,0.3)":"transparent",alignItems:"center"}},
+                  E("span",{style:{flex:2}},E("code",{style:{padding:"1px 6px",borderRadius:"4px",background:"rgba(59,130,246,0.12)",color:"#93c5fd",fontSize:"11px",fontFamily:"monospace",border:"1px solid rgba(59,130,246,0.15)"}},r.key)),
+                  E("span",{style:{flex:2,fontSize:"11px",color:"#94a3b8"}},r.def),
+                  E("span",{style:{flex:1,fontSize:"10px",color:"#64748b"}},r.type),
+                  E("span",{style:{flex:2,fontSize:"10px",color:"#64748b"}},r.src)
+                ))
+              ),
+              scanRes.some(r=>r.codeDef)&&E("div",{style:{marginTop:"10px",padding:"10px 14px",borderRadius:"8px",background:"rgba(245,158,11,0.08)",border:"1px solid rgba(245,158,11,0.15)",fontSize:"12px",color:"#f59e0b"}},"⚠️ Some configs have different defaults in code vs DB!")
+            )
+          )
+        ),
+
+        // Services
+        tab==="services"&&E("div",{style:{flex:1,overflow:"auto",padding:"20px"}},
+          E("div",{style:{fontSize:"16px",fontWeight:"600",color:"#f1f5f9",marginBottom:"4px"}},"Service Management"),
+          E("div",{style:{fontSize:"13px",color:"#94a3b8",marginBottom:"16px"}},"Config data sources and registered services."),
+          E("div",{style:{padding:"16px",borderRadius:"10px",border:"1px solid rgba(99,179,237,0.08)",background:"#111827",marginBottom:"16px"}},
+            E("div",{style:{fontSize:"13px",fontWeight:"600",color:"#f1f5f9",marginBottom:"10px"}},"Data Sources"),
+            [{n:"GitHub",d:"Java source code (webhook on push)",cl:"#8b5cf6"},{n:"Deploy Server",d:"services.properties (SSH agent / daily cron)",cl:"#06b6d4"},{n:"MongoDB",d:"private.siteConfig (read-only DB user)",cl:"#f59e0b"}].map((src,i)=>
+              E("div",{key:i,style:{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 14px",borderRadius:"8px",background:"rgba(30,41,59,0.3)",marginBottom:"6px"}},
+                E("div",{style:{display:"flex",alignItems:"center",gap:"10px"}},
+                  E("div",{style:{width:"4px",height:"32px",borderRadius:"2px",background:src.cl}}),
+                  E("div",null,E("div",{style:{fontSize:"13px",fontWeight:"500",color:"#f1f5f9"}},src.n),E("div",{style:{fontSize:"11px",color:"#64748b"}},src.d))
+                ),
+                E("span",{style:{fontSize:"10px",color:src.cl,padding:"3px 8px",borderRadius:"12px",border:`1px solid ${src.cl}33`}},"read-only")
+              )
+            )
+          ),
+          E("div",{style:{fontSize:"13px",fontWeight:"600",color:"#f1f5f9",marginBottom:"8px"}},"Registered Services"),
+          SERVICES.map(svc=>E("div",{key:svc.id,style:{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 14px",borderRadius:"10px",border:"1px solid rgba(99,179,237,0.06)",background:"#111827",marginBottom:"6px"}},
+            E("div",{style:{display:"flex",alignItems:"center",gap:"10px"}},
+              E("span",{style:{fontSize:"18px"}},svc.icon),
+              E("div",null,E("div",{style:{fontSize:"13px",fontWeight:"500",color:"#f1f5f9"}},svc.name),E("div",{style:{fontSize:"11px",color:"#4b5563"}},svc.desc))
+            ),
+            svc.loaded?
+              E("div",{style:{display:"flex",gap:"8px"}},
+                E("span",{style:{fontSize:"10px",color:"#34d399",padding:"3px 8px",borderRadius:"12px",background:"rgba(16,185,129,0.08)",border:"1px solid rgba(16,185,129,0.15)"}},svc.configs+" configs"),
+                E("span",{style:{fontSize:"10px",color:"#34d399",padding:"3px 8px",borderRadius:"12px",background:"rgba(16,185,129,0.08)",border:"1px solid rgba(16,185,129,0.15)"}},"Synced")
+              ):E("span",{style:{fontSize:"10px",color:"#64748b"}},"Not configured")
+          ))
+        )
+      )
+    ),
+
+    // Status bar
+    E("div",{style:{padding:"6px 16px",fontSize:"11px",color:"#475569",borderTop:"1px solid rgba(99,179,237,0.06)",display:"flex",alignItems:"center",gap:"6px",background:"#080c14",flexShrink:0}},
+      E("div",{style:{width:"6px",height:"6px",borderRadius:"50%",background:"#34d399",boxShadow:"0 0 6px rgba(52,211,153,0.5)"}}),
+      E("span",null,"Active"),
+      E("span",{style:{margin:"0 6px",color:"#1e293b"}},"|"),
+      E("span",null,"Trip SMS: 82 configs indexed"),
+      E("span",{style:{marginLeft:"auto"}},"Config Resolver AI — MTAP Technologies")
+    )
+  );
+}
+
+ReactDOM.render(React.createElement(App),document.getElementById("root"));
+</script>
+</body>
+</html>
